@@ -1,10 +1,10 @@
-# Learning Transformation-Aware Graph Structures for Reaction Condition Prediction via Information Bottleneck Regularization
+# TRACE: Transformation-Aware Graph Refinement for Reaction Condition Prediction
 
-This is the framework of ReGraSP, a transformation-aware graph refinement model to enhance reaction condition prediction.
+This is the framework of TRACE, a transformation-aware graph refinement model to enhance reaction condition prediction.
 
 # Abstract
 
-Predicting suitable reaction conditions is essential for chemical synthesis, as they directly affect yield, stereoselectivity, and transformation feasibility. However, accurate prediction remains challenging due to the intricate dependencies between structural changes and underlying reaction mechanisms. Existing methods primarily focus on molecular structures, overlooking the structural transformations that drive reactivity and guide condition selection. To address this, we propose \textbf{ReGraSP}, a transformation-aware graph refinement framework for reaction condition prediction. It jointly encodes reactants and products to construct reaction-specific graphs that reflect structural and electronic changes critical to reactivity. To better model atom-level interactions underlying chemical transformations, ReGraSP incorporates electron-aware features into a structure-aware encoder to model electron redistribution patterns during transformation. The enriched representations are used by the \textit{Dynamic Interaction Induction Module} to construct transformation-relevant graphs via variational edge selection. These graphs are further refined by the \textit{Mechanism-Regularized Graph Encoder}, which integrates the reaction center to guide learning toward reactive regions and produces final representations for condition prediction. Experiments on benchmark demonstrate that ReGraSP achieves state-of-the-art performance, with its induced interaction graphs supporting robust generalization and practical applicability in synthesis planning. 
+Identifying suitable reaction conditions is critical for chemical synthesis, as they directly affect yield, selectivity, and transformation feasibility. While recent methods have shown promising results, most approaches rely on static molecular representations and fail to explicitly capture the structural transformations between reactants and products that are essential for condition prediction. In this work, we propose TRACE, a transformation-aware graph refinement framework for reaction condition prediction. TRACE constructs atom-level joint graphs that integrate structures from both reactants and products to represent condition-relevant transformations. A structure-aware encoder enriches atom features with chemical context, followed by a dynamic interaction refinement module that adaptively infers task-relevant edges. A mechanism-regularized graph encoder further incorporates reaction center information to guide learning toward condition-relevant interactions, enabling the model to better capture reaction patterns for accurate condition prediction. Experiments on benchmark datasets show that TRACE achieves state-of-the-art performance across multiple condition types. The integration of transformation-aware refinement leads to improvements in prediction accuracy and generalization, while maintaining robust performance in challenging and realistic synthesis planning scenarios. 
 
 # Requirements
 ```bash
@@ -20,7 +20,7 @@ pip install rdkit==2022.9.3
 
 ## Data Processing
 
-### USPTO curated datset
+### USPTO curated dataset
 ```bash
 USPTO_Condition from Parrot: https://github.com/wangxr0526/Parrot
 ```
