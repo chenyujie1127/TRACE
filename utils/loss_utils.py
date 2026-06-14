@@ -21,8 +21,9 @@ class FocalLoss(nn.Module):
         self.reduction = reduction
 
     def forward(self, inputs, targets):
-        ce_loss = F.cross_entropy(inputs, targets, weight=self.alpha, reduction='none') 
-        pt = torch.exp(-ce_loss) 
+        # inputs: (B, C), targets: (B)
+        ce_loss = F.cross_entropy(inputs, targets, weight=self.alpha, reduction='none')  # shape: (B,)
+        pt = torch.exp(-ce_loss)  
         focal_loss = (1 - pt) ** self.gamma * ce_loss
 
         if self.reduction == 'mean':

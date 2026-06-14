@@ -16,39 +16,136 @@ pip install dgllife==0.3.2
 pip install rdkit==2022.9.3
 ```
 
-# Experiment
-
-## Data Processing
-
-### USPTO curated dataset
-```bash
-USPTO_Condition from Parrot: https://github.com/wangxr0526/Parrot
+# Project Structure
+```text
+.
+├── data
+│   └── USPTO_condition_final
+│       ├── USPTO_condition.csv
+│       ├── USPTO_condition_weaksupervised.jsonl
+│       └── condition_split_5_dict_final.json
+├── model
+│   └── model.py
+├── utils
+│   └── loss_utils.py
+├── checkpoint
+│   └── best_model.pth
+├── output
+│   ├── error_analysis.csv
+│   ├── inference_results.csv
+│   └── topk_accuracy.csv
+├── dataset.py
+├── main.py
+├── inference.py
+├── api_infer.py
+└── README.md
 ```
+
+
+# Experiments
+
+## Data Preparation
+
+### USPTO Condition Dataset
+We use the USPTO condition prediction benchmark curated by Parrot:
+```bash
+https://github.com/wangxr0526/Parrot
+```
+The dataset contains reaction SMILES and corresponding reaction condition labels, including catalysts, solvents, and reagents.
+
 
 ### Atom-mapping Tool
+Atom-mapped reactions are required to construct transformation-aware reaction graphs.
+We use RXNMapper for atom mapping:
 ```bash
-RXNMapper: https://github.com/rxn4chemistry/rxnmapper/tree/main
+https://github.com/rxn4chemistry/rxnmapper/tree/main
 ```
 
-### Reaction center post proposing
-```bash
-GLN: https://github.com/Hanjun-Dai/GLN
+### Reaction Center Annotation
+Reaction center information is used as mechanism-inspired supervision or regularization.
+We follow the reaction center extraction strategy from GLN:
 ```
+https://github.com/Hanjun-Dai/GLN
+```
+The processed dataset should contain the following information:
+```
+canonical_rxn
+rxn_smi
+core
+core_edits
+lg_edits
+catalyst1
+solvent1
+solvent2
+reagent1
+reagent2
+dataset
+```
+where `canonical_rxn` is used for reaction-level matching, `rxn_smi` denotes the atom-mapped reaction SMILES, and `core/core_edits/lg_edits` provide reaction center annotations.
 
-## Model training
+
+## Model Training
+To train TRACE, run:
 ```bash
 CUDA_VISIBLE_DEVICES=0 python main.py
 ```
+The model will load the processed reaction data, construct reaction graphs, and train condition-specific prediction heads.
 
 ## Model Inference
+To perform inference with a trained model, run:
 ```bash
 CUDA_VISIBLE_DEVICES=0 python inference.py
 ```
+The inference script predicts reaction conditions for input reactions, including catalysts, solvents, and reagents.
+
 
 # Reproducibility
 
-To reproduce the results of ReGraSP, we will release the checkpoints and guidelines on Google Drive.
-All code and checkpoints will be made publicly available upon acceptance of the article.
+## Data
+
+The processed data can be downloaded from Google Drive:
+
+```text
+https://drive.google.com/file/d/1tY1mI7-djV6yO0u3Ax6hjmxKm47hSguU/view?usp=drive_link
+````
+
+The downloaded archive directly contains the `data/` directory. After downloading, please extract it to the project root directory:
+
+```bash
+tar -xzvf data.tar.gz
+```
+
+After extraction, the expected directory structure is:
+
+```text
+data/
+└── USPTO_condition_final
+    ├── USPTO_condition.csv
+    ├── USPTO_condition_weaksupervised.jsonl
+    └── condition_split_5_dict_final.json
+```
+
+## Checkpoint
+
+The trained TRACE checkpoint can be downloaded from Google Drive:
+
+```text
+https://drive.google.com/file/d/1tY1mI7-djV6yO0u3Ax6hjmxKm47hSguU/view?usp=drive_link
+```
+
+The downloaded archive directly contains the `checkpoint/` directory. After downloading, please extract it to the project root directory:
+
+```bash
+tar -xzvf checkpoint.tar.gz
+```
+
+After extraction, the expected checkpoint structure is:
+
+```text
+checkpoint/
+└── best_model.pth
+```
+
 
 # Acknowledgement
-The benchmark datasets, USPTO-Condiiton, are subsets of data originally extracted and published by Daniel Lowe. We sincerely appreciate the authors for sharing their work.
+The USPTO-Condition benchmark is based on reaction data originally extracted and published by Daniel Lowe. We sincerely thank the authors of Parrot, RXNMapper, and GLN for making their datasets and tools publicly available.

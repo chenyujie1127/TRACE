@@ -57,19 +57,27 @@ def check_rxn_structure_equal(rxn_smi_mapped: str, canonical_rxn: str) -> bool:
         return False
 
 def save_unique_conditions(database, output_json_path):
+
     condition_cols = ['catalyst1', 'solvent1', 'solvent2', 'reagent1', 'reagent2']
+    
+    
     condition_dict = {}
 
     for col in condition_cols:
+        
         unique_values = database[col].dropna().unique().tolist()
+        
         condition_dict[col] = [""] + unique_values
+    
     
     with open(output_json_path, "w", encoding="utf-8") as f:
         json.dump(condition_dict, f, ensure_ascii=False, indent=4)
         
-    print(f"Save to: {output_json_path}")
+    
+    print(f"Successfully saved unique reaction conditions to: {output_json_path}")
 
 def load_dataset(dataset_root, database_fname, use_temperature=False):
+    
     import json
     reaction_file = os.path.abspath(os.path.join(dataset_root, "USPTO_condition_weaksupervised.jsonl"))
     with open(reaction_file, 'r', encoding='utf-8') as f:
@@ -86,14 +94,14 @@ def load_dataset(dataset_root, database_fname, use_temperature=False):
         reaction_info_df, 
         on='canonical_rxn', 
         how='left', 
-        suffixes=('', '_reaction_info')
+        suffixes=('', '_reaction_info') 
     )
     
     file_path = os.path.abspath(os.path.join(dataset_root, "condition_split_5_dict_final.json"))
     
     if not os.path.exists(file_path):
         save_unique_conditions(database, file_path)
-   
+    
     with open(file_path, "r", encoding="utf-8") as f:
         data = json.load(f)  
     
@@ -109,6 +117,7 @@ def load_dataset(dataset_root, database_fname, use_temperature=False):
     reagent1_to_id = {name: idx for idx, name in enumerate(reagent1)}
     reagent2_to_id = {name: idx for idx, name in enumerate(reagent2)}
     
+
     id_to_catalyst1 = {idx: name for name, idx in catalyst1_to_id.items()}
     id_to_solvent1 = {idx: name for name, idx in solvent1_to_id.items()}
     id_to_solvent2 = {idx: name for name, idx in solvent2_to_id.items()}
@@ -125,12 +134,13 @@ def load_dataset(dataset_root, database_fname, use_temperature=False):
    
     all_condition_labels_fpath = os.path.join(
         dataset_root, '{}_condition_labels_rcr_5.pkl'.format(database_fname.split('.')[0]))
+    
     if not os.path.exists(all_condition_labels_fpath):
         
         condition_cols = ['catalyst1', 'solvent1',
                           'solvent2', 'reagent1', 'reagent2']
         all_condition_labels = []
-       
+        
         for _, row in tqdm(database[condition_cols].fillna('').iterrows(), total=len(database)):
             row_ids = [mapping_dict[col].get(row[col], 0) for col in condition_cols]
             all_condition_labels.append(row_ids)
@@ -141,12 +151,15 @@ def load_dataset(dataset_root, database_fname, use_temperature=False):
             pickle.dump(all_condition_labels, f)
         
     else:
-        print('Loading cache..')
+        print('loading cache..')
         with open(all_condition_labels_fpath, 'rb') as f:
             all_condition_labels = pickle.load(f)
     
+   
     assert len(database) == len(all_condition_labels)
+   
     database['condition_labels'] = all_condition_labels
+
     condition_label_mapping = (id_to_catalyst1, id_to_solvent1, id_to_solvent2, id_to_reagent1, id_to_reagent2)
     
     return database, condition_label_mapping
@@ -168,33 +181,17 @@ class ReactionGraphDataset(Dataset):
         self.rel_map = rel_map if rel_map is not None else GLOBAL_REL_MAP
         self.update_global = update_global and not GLOBAL_LOCK
         
-        self.data = database_df.loc[database_df['dataset'] == mode]
-       
+        self.data = database_df[database_df['dataset'] == mode]
         is_train = "train" in mode
         
         self.data[['reactant_smiles', 'product_smiles']] = self.data['canonical_rxn'].apply(
             lambda x: pd.Series(self.parse_smiles_column(x))
         )
         
-        graph_cache_path = cache_path.replace('.pkl', '_graph.bin') if cache_path else None
-        meta_cache_path = cache_path.replace('.pkl', '_meta.pkl') if cache_path else None
-        
-        dir_path = os.path.dirname(meta_cache_path) 
-        new_file_name = mode + '_rxn_cache_meta.pkl'
-        meta_cache_path = os.path.join(dir_path, new_file_name)
         
         self.pfp = []
         self.rfp = []
-    
-        if cache_path and os.path.exists(graph_cache_path) and os.path.exists(meta_cache_path):
-            print(f"[CACHE] from:{graph_cache_path}")
-            self.ib_reaction_graphs, label_dict = dgl.load_graphs(graph_cache_path)
 
-            self.labels = list(label_dict['labels'])
-            
-            return
-        
-        
         self.labels = []
         self.ib_reaction_graphs = []
         self.idx = []
@@ -215,10 +212,12 @@ class ReactionGraphDataset(Dataset):
             
             if ib_graph:
                 ib_reaction_graph = self.construct_reaction_graph_with_orifeature(reactant_smiles, product_smiles,reactioninfo=reaction_info)
+                
                 if ib_reaction_graph is None:
-                    print("ib_reaction_graph None")
+                    print("ib_reaction_graph is None, pass")
                     continue
                 self.ib_reaction_graphs.append(ib_reaction_graph)
+
             fp = False
             if fp:
                 pfp, rfp = self.create_rxn_Morgan2FP_separately('.'.join(reactant_smiles),'.'.join(product_smiles))
@@ -227,26 +226,18 @@ class ReactionGraphDataset(Dataset):
             self.labels.append(torch.tensor(labels, dtype=torch.float32))
             self.idx.append(torch.tensor(idx, dtype=torch.float32))
 
-        if cache_path:
-            
-            print(f"[CACHE] to: {graph_cache_path}")
-            dgl.save_graphs(graph_cache_path, self.ib_reaction_graphs, {
-                'labels': torch.stack(self.labels)
-            })
-
         GLOBAL_LOCK = True
     
     def parse_smiles_column(self,text):
-        
-        reactants, products = text.split(">>")  
+        reactants, products = text.split(">>")  # SMILES 反应格式
         return reactants.split("."), products.split(".")
 
     def get_ring_size_type(self, atom, ring_sizes):
-
+        
         ring_size_one_hot = [1 if atom.IsInRingSize(size) else 0 for size in ring_sizes]
 
         return ring_size_one_hot
-        
+    
     def one_of_k_encoding(self, x, allowable_set):
         if x not in allowable_set:
             raise Exception(f"input {x} not in allowable set {allowable_set}")
@@ -258,6 +249,7 @@ class ReactionGraphDataset(Dataset):
         return [x == s for s in allowable_set]
 
     def atom_features(self,atom, use_chirality=True, explicit_H=True):
+        
         results = self.one_of_k_encoding_unk(
             atom.GetSymbol(),
             ['Ag', 'Al', 'As', 'Au', 'B', 'Ba', 'Bi', 'Br', 'C', 'Ca', 'Cd', 'Ce', 'Cl', 'Co', 'Cr', 'Cu', 'F', 'Fe', 'Ga', 'Gd', 'Ge', 'H', 'Hf', 'Hg', 'I', 'K', 'La', 'Li', 'Mg', 'Mn', 'Mo', 'N', 'Na', 'Ni', 'O', 'Os', 'P', 'Pb', 'Pd', 'Pt', 'Rb', 'Rh', 'Ru', 'S', 'Sb', 'Se', 'Si', 'Sm', 'Sn', 'Tb', 'Te', 'Ti', 'Tl', 'U', 'V', 'W', 'Xe', 'Y', 'Zn', 'Zr','Other']) + \
@@ -306,12 +298,14 @@ class ReactionGraphDataset(Dataset):
         return self.bond_features(bond)
 
     def one_hot_encoding(self, value, options):
+        
         encoding = [0] * len(options)
         if value in options:
             encoding[options.index(value)] = 1
         return encoding
     
     def create_rxn_Morgan2FP_separately(self, rsmi, psmi, rxnfpsize=16384, pfpsize=16384, useFeatures=False, calculate_rfp=True, useChirality=True):
+        
         rsmi = rsmi.encode('utf-8')
         psmi = psmi.encode('utf-8')
         try:
@@ -343,6 +337,7 @@ class ReactionGraphDataset(Dataset):
             return
         pfp = fp
         rxnfp = pfp - rfp
+        # return [pfp, rfp]
         return [pfp, rxnfp]
     
     def construct_reaction_graph_with_orifeature(self, old_reactant_smiles, old_product_smiles,reactioninfo=None):
@@ -379,22 +374,13 @@ class ReactionGraphDataset(Dataset):
         
         num_new_reactant_smiles = len(reactant_smiles)
         num_new_product_smiles = len(product_smiles)
-              
-        try:
-            assert num_reactant_smiles == num_new_reactant_smiles, \
-                f"Warning! ori reactant number: {num_reactant_smiles}, but rxn_smi: {num_new_reactant_smiles}"
-            assert num_product_smiles == num_new_product_smiles, \
-                f"Warning! ori product number: {num_product_smiles}, but rxn_smi: {num_new_product_smiles}"
-        except AssertionError as e:
-            print("AssertionError:", e)
-            from ipdb import set_trace;set_trace()
-
+        
         for smiles in reactant_smiles + product_smiles:
             mol = Chem.MolFromSmiles(smiles)
             if mol:
                 mols.append(mol)
             else:
-                print(f"Molecule {smiles} parsing error, debug: ")
+                print(f"molecule {smiles} can not parse, debug")
                 from ipdb import set_trace; set_trace()
 
         num_atoms_total = sum(mol.GetNumAtoms() for mol in mols)
@@ -412,6 +398,7 @@ class ReactionGraphDataset(Dataset):
             roles.extend([role] * num_atoms)
             
             for j, atom in enumerate(mol.GetAtoms()):
+            
                 feat = self.get_atom_features(atom)
                 cal_lone_pair = count_lone_pairs(atom)
                 
@@ -444,7 +431,6 @@ class ReactionGraphDataset(Dataset):
             mol_offsets.append(atom_offset)
             atom_offset += num_atoms
             
-
         if not edge_list:
             return None
 
@@ -490,7 +476,7 @@ class ReactionGraphDataset(Dataset):
         dgl_graph.edata['features'] = bond_features_tensor
         dgl_graph.edata['bond_electron'] = bond_electrons_tensor
         dgl_graph.ndata["role"] = torch.tensor(roles, dtype=torch.long)
-    
+        
         zero_feat = torch.zeros(bond_features_tensor.shape[1])
 
         dgl_graph = dgl.add_self_loop(
@@ -520,11 +506,12 @@ class ReactionGraphDataset(Dataset):
         return dgl_graph
     
     def _get_id(self, mapping, key):
+        
         if key not in mapping:
             if self.update_global:
-                mapping[key] = len(mapping)
+                mapping[key] = len(mapping) 
             else:
-                raise ValueError(f"Unknown key: {key}")
+                raise ValueError(f"No key: {key}")
         return mapping[key]
 
     def __len__(self):
@@ -562,7 +549,7 @@ class ReactionGraphDataset(Dataset):
             label = self.labels[idx]
         else:
             label = None
-      
+            
         return ib_graph, mol_graph, None, rfp, label
         
 
@@ -589,16 +576,13 @@ def collate_fn(batch):
         batched_rfps = torch.stack(rfps)
     else:
         batched_rfps = None
-    
+   
     batched_labels = torch.stack(labels)
-    
+     
     return (batched_ib_graphs, batched_mol_graphs), (batched_pfps,batched_rfps), batched_labels
 
 def get_data_loader(database_df, batch_size=32, shuffle=True, ib_graph=None, dgl_graph=None, mode='train',device=None):
     if mode != 'train':
         shuffle = False
-    cache_path = './'
-    cache_path += mode + 'uspto_condition_cache.pkl'
-    print(cache_path)
-    dataset = ReactionGraphDataset(database_df,ib_graph=ib_graph,dgl_graph=dgl_graph,mode=mode,device=device,cache_path=cache_path)
+    dataset = ReactionGraphDataset(database_df,ib_graph=ib_graph,dgl_graph=dgl_graph,mode=mode,device=device,cache_path=None)
     return dataset, DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, collate_fn=collate_fn)

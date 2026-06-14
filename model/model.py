@@ -1,45 +1,31 @@
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import dgl
-from queue import Queue
+
+import numpy as np
 import math
 
+import dgl
 from dgl.nn.pytorch import NNConv
-
-from dgl.nn import GATConv, RelGraphConv
-from dgl.nn.pytorch.conv import GraphConv as GCNConv, GATConv, GINConv
-from dgl.nn.pytorch.glob import AvgPooling, SumPooling
+from dgl.nn.pytorch.conv import GraphConv as GCNConv
+from dgl.nn.pytorch.glob import AvgPooling
 from dgl.nn import WeightAndSum, GlobalAttentionPooling, Set2Set
-from torch.nn import Linear, Sequential, ReLU, BatchNorm1d as BN
+
 from collections import defaultdict
 from torch.distributions.relaxed_bernoulli import RelaxedBernoulli, LogitRelaxedBernoulli
 from scipy.sparse import csr_matrix
-from utils.loss_utils import FocalLoss
-from torch_scatter import scatter_add, scatter_max,scatter_min
+from torch_scatter import scatter_add, scatter_max, scatter_min
 
 BOS, EOS, PAD, MASK = '[BOS]', '[EOS]', '[PAD]', '[MASK]'
 
 VERY_SMALL_NUMBER = 1e-12
 INF = 1e20
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import math
-
-from copy import deepcopy
-from numbers import Number
-from torch.autograd import Variable
-import os.path as osp
-import numpy as np
-
-VERY_SMALL_NUMBER = 1e-12
 np.random.seed(42)
 
-
 def normalize_adj(mx):
+    """Row-normalize matrix: symmetric normalized Laplacian"""
     rowsum = mx.sum(1)
     r_inv_sqrt = torch.pow(rowsum, -0.5).flatten()
     r_inv_sqrt[torch.isinf(r_inv_sqrt)] = 0.
@@ -84,15 +70,15 @@ class MPNN(nn.Module):
     def forward(self, g):
         
         node_feats = g.ndata['features']  
-        edge_feats = g.edata['features']     
+        edge_feats = g.edata['features']      
 
         node_feats = self.project_node_feats(node_feats) 
-        hidden_feats = node_feats.unsqueeze(0)        
+        hidden_feats = node_feats.unsqueeze(0)   
 
         node_aggr = [node_feats]
         for _ in range(self.num_step_message_passing):
-            node_feats = self.activation(self.gnn_layer(g, node_feats, edge_feats)).unsqueeze(0) 
-            node_feats, hidden_feats = self.gru(node_feats, hidden_feats)  
+            node_feats = self.activation(self.gnn_layer(g, node_feats, edge_feats)).unsqueeze(0)
+            node_feats, hidden_feats = self.gru(node_feats, hidden_feats) 
             node_feats = node_feats.squeeze(0)  
 
         node_aggr.append(node_feats)
@@ -112,6 +98,7 @@ class GraphLearner(nn.Module):
         self.metric_type = params.metric_type
         self.graph_type = params.graph_type
         self.feature_denoise = params.feature_denoise
+        
         self.top_k = 10
         self.epsilon = 0.3
 
@@ -214,32 +201,34 @@ class GraphLearner(nn.Module):
             attention = 0
             for _ in range(self.num_pers):
                 context_fc = torch.relu(self.linear_sims2[_](torch.relu(self.linear_sims1[_](context))))
+                
                 attention += torch.matmul(context_fc, context_fc.transpose(-1, -2))
 
             attention /= self.num_pers
-           
+            
             markoff_value = -INF
-       
+        
         if role is not None:
             role_i = role.view(-1, 1).expand(-1, role.size(0))
             role_j = role.view(1, -1).expand(role.size(0), -1)
             
             mol_i = mol.view(-1, 1).expand(-1, mol.size(0))
             mol_j = mol.view(1, -1).expand(mol.size(0), -1)
-            
+        
             role_mask = ((role_i == 0) & (role_j == 0)) | ((role_i == 0) & (role_j == 1))
+            
             inter_mol_mask = (mol_i != mol_j)
-
+            
             cross_mask = role_mask & inter_mol_mask
 
             attention = attention.masked_fill(~cross_mask, markoff_value)
-
+            
         if node2graph is not None:
             node2graph_i = node2graph.view(-1, 1)
             node2graph_j = node2graph.view(1, -1)
             same_graph_mask = (node2graph_i == node2graph_j)
             attention = attention.masked_fill(~same_graph_mask, markoff_value)
-       
+        
         if self.graph_type == 'epsilonNN':
             assert self.epsilon is not None
             attention = self.build_epsilon_neighbourhood(attention, self.epsilon, markoff_value)
@@ -259,14 +248,15 @@ class GraphLearner(nn.Module):
                 attention = normalize_adj(attention)
             elif self.metric_type in ('transformer', 'attention', 'gat_attention'):
                 attention = torch.softmax(attention, dim=-1)
-       
+            
         prior = torch.full_like(attention, 0.1)
 
         valid_mask = (attention != markoff_value)
         att_valid = attention[valid_mask]
         prior_valid = prior[valid_mask]
-        
+
         self.kl_loss = self.compute_kl_divergence(att_valid, prior_valid)
+
         return attention
 
     def build_knn_neighbourhood(self, attention, top_k, markoff_value):
@@ -278,12 +268,13 @@ class GraphLearner(nn.Module):
         return weighted_adjacency_matrix
 
     def compute_kl_divergence(self, attention, prior_matrix=None):
+        
         attention = torch.clamp(attention, 1e-6, 1. - 1e-6)
         if prior_matrix is None:
-           
+            
             prior_matrix = torch.full_like(attention, 0.1)
             diag_indices = torch.arange(attention.shape[-1])
-            prior_matrix[..., diag_indices, diag_indices] = 1e-6 
+            prior_matrix[..., diag_indices, diag_indices] = 1e-6  
         else:
             prior_matrix = torch.clamp(prior_matrix, 1e-6, 1. - 1e-6)
 
@@ -299,6 +290,7 @@ class GraphLearner(nn.Module):
         return weighted_adjacency_matrix
 
     def build_prob_neighbourhood(self, attention, temperature=0.1):
+       
         attention = torch.sigmoid(attention)
 
         weighted_adjacency_matrix = RelaxedBernoulli(temperature=torch.Tensor([temperature]).to(attention.device),
@@ -307,7 +299,7 @@ class GraphLearner(nn.Module):
         mask = (weighted_adjacency_matrix > eps).detach().float()
         weighted_adjacency_matrix = weighted_adjacency_matrix * mask + 0.0 * (1 - mask)
         return weighted_adjacency_matrix
-
+    
     def compute_distance_mat(self, X, weight=None):
         if weight is not None:
             trans_X = torch.mm(X, weight)
@@ -366,13 +358,10 @@ class GCNwithPooling(nn.Module):
         x = F.relu(self.conv1(g, h, edge_weight=g.edata['e_w']))
         skip_conn1 = self.pool(g, x)
         x = F.relu(self.conv2(g, x, edge_weight=g.edata['e_w']))
-        x_node = x  
-       
+        x_node = x 
         x = self.pool(g, x)
-
         output = skip_conn1 + x
-
-        return output,x_node
+        return output, x_node
 
 class ResidualEasyMLPReactionConditionDecoder(nn.Module):
     def __init__(self, input_dim, output_dims, dropout_rate=0.2):
@@ -386,17 +375,17 @@ class ResidualEasyMLPReactionConditionDecoder(nn.Module):
         self.h_dim = 4096
         out_size = 256
         hidden_size = 512
-       
+        
         self.project_r = nn.Sequential(
             nn.Linear(input_dim*3, 4096),
             nn.PReLU()
         )
-       
+      
         self.embed_c1 = nn.Linear(output_dims['catalyst1'], out_size)
         self.embed_s1 = nn.Linear(output_dims['solvent1'], out_size)
         self.embed_s2 = nn.Linear(output_dims['solvent2'], out_size)
         self.embed_r1 = nn.Linear(output_dims['reagent1'], out_size)
-        
+       
         self.c1_func = nn.Sequential(
             nn.Linear(self.h_dim, hidden_size),
             nn.ReLU(),
@@ -460,12 +449,15 @@ class ResidualEasyMLPReactionConditionDecoder(nn.Module):
             nn.Linear(hidden_size, self.output_dims['reagent2'])
         )
         self.act = nn.PReLU()
-      
+        
+       
     def fp_func(self, fp_emb, old_emb=None):
+        
         if old_emb is not None:
             fp_emb = torch.cat([fp_emb, old_emb], dim=1)
-       
+
         x = self.project_r(fp_emb)
+        
         x = F.dropout(x, p=self.dropout_rate, training=self.training)
         return x
 
@@ -480,14 +472,18 @@ class ResidualEasyMLPReactionConditionDecoder(nn.Module):
         c1_logits = self.c1_func(x)
         c1_input = self.get_one_hot_input(c1, self.output_dims['catalyst1'])
         c1_embed = F.relu(self.embed_c1(c1_input))
-       
+        
         s1_logits, s1_embed = None, None
         if s1 is not None:
             s1_input = self.get_one_hot_input(s1, self.output_dims['solvent1'])
             s1_embed = F.relu(self.embed_s1(s1_input))
+           
             s1_input_combined = torch.cat([x, c1_embed], dim=1)
+            
             s1_logits = self.s1_func(s1_input_combined) + self.s1_aux_func(x)
             
+
+       
         s2_logits, s2_embed = None, None
         if s2 is not None and s1_embed is not None:
             s2_input = self.get_one_hot_input(s2, self.output_dims['solvent2'])
@@ -503,16 +499,14 @@ class ResidualEasyMLPReactionConditionDecoder(nn.Module):
             r1_embed = F.relu(self.embed_r1(r1_input))
             
             r1_input_combined = torch.cat([x, c1_embed, s1_embed, s2_embed], dim=1)
-           
+            
             r1_logits = self.r1_func(r1_input_combined) + self.r1_aux_func(x)
            
         r2_logits = None
         if r2 is not None and r1_embed is not None:
-            
             r2_input_combined = torch.cat([x, c1_embed, s1_embed, s2_embed, r1_embed], dim=1)
-           
             r2_logits = self.r2_func(r2_input_combined) + self.r2_aux_func(x)
-           
+
         if not self.not_softmax_out:
             c1_logits = F.softmax(c1_logits, dim=1)
             s1_logits = F.softmax(s1_logits, dim=1)
@@ -523,8 +517,8 @@ class ResidualEasyMLPReactionConditionDecoder(nn.Module):
         return c1_logits, s1_logits, s2_logits, r1_logits, r2_logits
 
 class ReactionConditionPredictor(nn.Module):
-   
-    def __init__(self, args, in_dim, hidden_dim, out_dim, num_heads, num_layers, num_relations, d_model, num_decoder_layers, tgt_vocab_size, dim_feedforward, condition_label_mapping, num_node_types, dropout=0.1):
+    
+    def __init__(self, args, d_model, condition_label_mapping):
         super(ReactionConditionPredictor, self).__init__()
         
         self.edge_mlp = nn.Sequential(
@@ -532,7 +526,7 @@ class ReactionConditionPredictor(nn.Module):
             nn.ReLU(),
             nn.Linear(args.embed_dim, 1)
         )
-        
+       
         self.node_mlp = nn.Sequential(
             nn.Linear(args.embed_dim, args.embed_dim),
             nn.ReLU(),
@@ -542,13 +536,13 @@ class ReactionConditionPredictor(nn.Module):
         self.mpn = MPNN(
             node_in_feats=105,
             edge_in_feats=10,
-            hidden_feats=300,
+            hidden_feats=args.input_size,
             num_step_message_passing=2,
         )
         
         self.graph_learner = GraphLearner(args)
         self.gnn = GCNwithPooling(args.input_size, args.embed_dim, pooling_type='attention')
-        
+
         self.condition_label_mapping = condition_label_mapping
         self.condition2label = {
             "catalyst1": len(self.condition_label_mapping[0]),
@@ -558,97 +552,33 @@ class ReactionConditionPredictor(nn.Module):
             "reagent2": len(self.condition_label_mapping[4]),
         }
         
-        decoder_type = 'ResidualeasyMLP'
+        self.decoder = ResidualEasyMLPReactionConditionDecoder(
+                input_dim=d_model, 
+                output_dims=self.condition2label
+            )
         
-        if decoder_type == 'MLP':
-            self.decoder = MLPReactionConditionDecoder(
-                input_dim=d_model, 
-                output_dims=self.condition2label
-            )
-        elif decoder_type == 'EasyMLP':
-            self.decoder = EasyMLPReactionConditionDecoder(
-                input_dim=d_model, 
-                output_dims=self.condition2label
-            )
-        elif decoder_type == 'ResidualeasyMLP':
-            self.decoder = ResidualEasyMLPReactionConditionDecoder(
-                input_dim=d_model, 
-                output_dims=self.condition2label
-            )
-        elif decoder_type == 'PretrainedMLP':
-            self.decoder = PretrainEasyMLPReactionConditionDecoder(
-                input_dim=d_model, 
-                output_dims=self.condition2label,
-                mapping=self.condition_label_mapping
-            )
-        elif decoder_type == 'Transformer':
-            self.decoder = ReactionConditionDecoder(
-                d_model=d_model,
-                num_heads=num_heads,
-                num_layers=num_decoder_layers,
-                tgt_vocab_size=tgt_vocab_size,
-                dim_feedforward=dim_feedforward,
-                dropout=dropout
-            )
-        else:
-            from ipdb import set_trace;set_trace()
-
         self.old_g_projector = nn.Linear(1024, 256)
         
-        layernorm_flag = False
-        self.layernorm_flag = layernorm_flag
-        if layernorm_flag:
-            self.layer_norm = nn.LayerNorm(300)   
-
-        proj_dim = args.embed_dim
         self.proj = nn.Sequential(
             nn.Linear(args.embed_dim, args.embed_dim),
             nn.BatchNorm1d(args.embed_dim),
             nn.ReLU(),
-            nn.Linear(args.embed_dim, proj_dim)
+            nn.Linear(args.embed_dim, args.embed_dim)
         )
-        
+       
         self.loss_fn = nn.CrossEntropyLoss()
-        
-    def get_mean_graph_feature(self,product_graph, role_type=1):
-        mol_feats_list = []
-        if product_graph is not None:
-            product_graph_list = dgl.unbatch(product_graph)
-        for i, product_g in enumerate(product_graph_list):
-            mol_ids = product_g.ndata['mol_id']
-            roles = product_g.ndata['role']
-            mol_feats = product_g.ndata['mol_feat']
-            
-            selected_mol_ids = torch.unique(mol_ids[roles == role_type])
-            selected_feats = []
-            
-            for mol_id in selected_mol_ids:
-                atom_mask = (mol_ids == mol_id)
-                feat = mol_feats[atom_mask].mean(dim=0) 
-                selected_feats.append(feat)
-                
-            
-            if selected_feats:
-                graph_feat = torch.stack(selected_feats).sum(dim=0)
-            else:
-                graph_feat = torch.zeros_like(mol_feats[0])  
-
-            mol_feats_list.append(graph_feat)
-            
-        return torch.stack(mol_feats_list).to(product_graph.device)
+       
     
     def batch_graph_learner(self, batch_g, layernorm_flag=False, mol_feat_flag=False,
                         new_batch_feature=None, node2graph=None, new_graph_feature=None):
-       
+        
         device = batch_g.device
         num_nodes = batch_g.num_nodes()
 
-       
         node_features = new_batch_feature if new_batch_feature is not None else batch_g.ndata['features']
         node_roles = batch_g.ndata['role'] if 'role' in batch_g.ndata else None
         mol_ids = batch_g.ndata['mol_id'] if 'mol_id' in batch_g.ndata else None
 
-       
         if node2graph is None:
             node2graph = self.get_node_to_graph_map(batch_g).to(device)
 
@@ -656,20 +586,16 @@ class ReactionConditionPredictor(nn.Module):
             node_features, role=node_roles, node2graph=node2graph,mol=mol_ids
         )  
 
-      
+        
         old_adj = torch.zeros((num_nodes, num_nodes), device=device)
         src_old, dst_old = batch_g.edges()
         old_adj[src_old, dst_old] = 1.0 
 
-
         fused_adj = torch.clamp(old_adj + learned_adj, 0.0, 1.0)
-
 
         fused_src, fused_dst = torch.nonzero(fused_adj > 0, as_tuple=True)
         fused_g = dgl.graph((fused_src, fused_dst), num_nodes=num_nodes, device=device)
         fused_g.edata['e_w'] = fused_adj[fused_src, fused_dst]
-
-
         
         fused_g.ndata['features'] = node_features
 
@@ -683,116 +609,92 @@ class ReactionConditionPredictor(nn.Module):
 
         fused_graphs = [dgl.node_subgraph(fused_g, ids) for ids in subgraph_node_ids]
         batched_fused = dgl.batch(fused_graphs)
-        
-      
+
         batched_old = batch_g
+
         return batched_fused, batched_old, (None, None)
         
     def get_node_to_graph_map(self, batched_graph):
-       
+        
         num_nodes_per_graph = batched_graph.batch_num_nodes()
         batch_id_list = []
         for i, n in enumerate(num_nodes_per_graph):
             batch_id_list.append(torch.full((n,), i, dtype=torch.long))
         batch_tensor = torch.cat(batch_id_list, dim=0)
-        return batch_tensor 
+        return batch_tensor  
     
     def get_graph2rxn_and_graph_role(self,node_batch, node_role, mol_id, max_mols_per_rxn=1000):
        
         mol_key = node_batch * max_mols_per_rxn + mol_id 
-
-       
         unique_keys, inverse_idx = torch.unique(mol_key, return_inverse=True)
-
-
         _, unique_indices = scatter_min(
             torch.arange(len(mol_key), device=mol_key.device),
             inverse_idx,
             dim=0
         )
 
-      
-        graph2rxn = node_batch[unique_indices]     
-        graph_role = node_role[unique_indices]    
+        graph2rxn = node_batch[unique_indices]  
+        graph_role = node_role[unique_indices]  
 
         return graph2rxn, graph_role
     
     def forward(self, g, node_features, tgt, node_types=None, edge_types=None, tgt_mask=None,tgt_key_padding_mask=None, memory_key_padding_mask=None, pfp=None, rfp=None, product_graph=None):
         
-        if product_graph is not None:
-            new_node_feature, new_graph_feature = self.mpn(product_graph)
-           
-            device = new_node_feature.device  
-            node_batch = self.get_node_to_graph_map(g)
-            node_batch = node_batch.to(device)
-            
-            node_role = product_graph.ndata['role']
-            node_role = node_role.to(device)
-            
-            node_molid = product_graph.ndata['mol_id']
-            node_molid = node_molid.to(device)
-            
-            new_g, old_g, _ = self.batch_graph_learner(g, new_batch_feature=new_node_feature, node2graph=node_batch, new_graph_feature=None)
-            
-            graph2rxn, graph_role = self.get_graph2rxn_and_graph_role(
-                node_batch=node_batch,
-                node_role=node_role,
-                mol_id=node_molid
-            )
-            
-            graph2rxn = graph2rxn.to(device)
-            graph_role = graph_role.to(device)
-            
-            reactant_repr = scatter_add(new_graph_feature[graph_role == 0], graph2rxn[graph_role == 0], dim=0)
-            product_repr  = scatter_add(new_graph_feature[graph_role == 1], graph2rxn[graph_role == 1], dim=0)
-            
-        else:
-            new_g, old_g, old_g_out = self.batch_graph_learner(g)
+        new_node_feature, new_graph_feature = self.mpn(product_graph)
         
-      
+        device = new_node_feature.device  
+        node_batch = self.get_node_to_graph_map(g)
+        node_batch = node_batch.to(device)
+        
+        node_role = product_graph.ndata['role']
+        node_role = node_role.to(device)
+        
+        node_molid = product_graph.ndata['mol_id']
+        node_molid = node_molid.to(device)
+
+        new_g, old_g, _ = self.batch_graph_learner(g, new_batch_feature=new_node_feature, node2graph=node_batch, new_graph_feature=None)
+        
+        kl_loss = None
+        if self.graph_learner.kl_loss is not None:
+            kl_loss = self.graph_learner.kl_loss
+        
         g_out, node_repr = self.gnn(new_g, new_g.ndata['features'])
-        
-       
+        graph2rxn, graph_role = self.get_graph2rxn_and_graph_role(
+            node_batch=node_batch,
+            node_role=node_role,
+            mol_id=node_molid
+        )
+        graph2rxn = graph2rxn.to(device)
+        graph_role = graph_role.to(device)
+        reactant_repr = scatter_add(new_graph_feature[graph_role == 0], graph2rxn[graph_role == 0], dim=0)
+        product_repr  = scatter_add(new_graph_feature[graph_role == 1], graph2rxn[graph_role == 1], dim=0)
+
         edge_label = g.edata['reaction_center'].float()
         src, dst = g.edges()
         edge_repr = torch.cat([
             node_repr[src],
             node_repr[dst]
         ], dim=1)
-        
         node_label = g.ndata['reaction_center'].float()
         
-        node_logits = self.node_mlp(node_repr).squeeze(-1)
-        edge_logits = self.edge_mlp(edge_repr).squeeze(-1) 
+        node_logits = self.node_mlp(node_repr).squeeze(-1)  
+        edge_logits = self.edge_mlp(edge_repr).squeeze(-1)  
         
         node_loss = F.binary_cross_entropy_with_logits(node_logits, node_label)
         edge_loss = F.binary_cross_entropy_with_logits(edge_logits, edge_label)
         aux_loss = node_loss + edge_loss
-       
         
-        kl_loss = None
-        if self.graph_learner.kl_loss is not None:
-           
-            kl_loss = self.graph_learner.kl_loss
-        
-       
         learned_g_out = self.proj(g_out)
-        
-       
         g_out = self.old_g_projector(reactant_repr)
-        
         old_g_out = self.old_g_projector(product_repr)
-        
         g_out = old_g_out - g_out
-        
         
         old_g_out = torch.cat([old_g_out, learned_g_out], dim=1)
         
         c1, s1, s2, r1, r2 = tgt[:, 0], tgt[:, 1], tgt[:, 2], tgt[:, 3], tgt[:, 4]
 
-       
         c1_pred,s1_pred,s2_pred,r1_pred,r2_pred  = self.decoder(g_out, pfp=old_g_out, c1=c1, s1=s1, s2=s2, r1=r1, r2=r2)
-      
+               
         logits = {
             'catalyst1': c1_pred,
             'solvent1': s1_pred,
@@ -800,7 +702,7 @@ class ReactionConditionPredictor(nn.Module):
             'reagent1': r1_pred,
             'reagent2': r2_pred
         }
-      
+        
         return logits, aux_loss, kl_loss
     
     def caculate_weighted_loss(self, loss, weights=1):
@@ -808,6 +710,7 @@ class ReactionConditionPredictor(nn.Module):
         return loss
     
     def compute_loss(self, logits, labels, loss_weight=[1, 1, 1, 1, 1],return_detail=False):
+        
         batch_loss_list = []
         loss = 0.0
         
@@ -818,7 +721,7 @@ class ReactionConditionPredictor(nn.Module):
         r2_pred = logits['reagent2']
         
         c1, s1, s2, r1, r2 = labels[:, 0], labels[:, 1], labels[:, 2], labels[:, 3], labels[:, 4]
-
+        
         loss_c1 = self.loss_fn(c1_pred, c1)
         batch_loss_list += [loss_c1]
         
@@ -851,13 +754,11 @@ class ReactionConditionPredictor(nn.Module):
             return loss
     
     def translate(self, g, node_features, node_types, edge_types, max_len, beam=None, pfp=None, rfp=None, product_graph=None):
-        
         if beam is None:
             beam = {'c1': 1, 's1': 3, 's2': 1, 'r1': 5, 'r2': 1}
             
         if product_graph is not None:
             new_node_feature, new_graph_feature = self.mpn(product_graph)
-           
             device = new_node_feature.device 
             node_batch = self.get_node_to_graph_map(g)
             node_batch = node_batch.to(device)
@@ -886,6 +787,7 @@ class ReactionConditionPredictor(nn.Module):
             new_g, old_g, old_g_out = self.batch_graph_learner(g)
         
         g_out, _ = self.gnn(new_g, new_g.ndata['features'])
+       
         learned_g_out = self.proj(g_out)
         
         g_out = self.old_g_projector(reactant_repr)
@@ -896,18 +798,19 @@ class ReactionConditionPredictor(nn.Module):
         
         old_g_out = torch.cat([old_g_out, learned_g_out], dim=1)
         
-        
         one_batch_preds = []
         one_batch_scores = []
-       
+        
+        # from ipdb import set_trace;set_trace()
+        
         fp_embed = self.decoder.fp_func(g_out, old_emb=old_g_out)
-       
+        
         c1_preds = self.decoder.c1_func(fp_embed)
        
         c1_preds = F.softmax(c1_preds, dim=1)
-        
        
-        c1_scores, c1_cdts = c1_preds.squeeze().topk(beam['c1'])
+        # c1_scores, c1_cdts = c1_preds.squeeze().topk(beam['c1'])
+        c1_scores, c1_cdts = c1_preds.topk(beam['c1'], dim=1)
         
         for c1_top in range(c1_cdts.size(-1)):
             
@@ -919,12 +822,14 @@ class ReactionConditionPredictor(nn.Module):
             
             c1_input = F.relu(self.decoder.embed_c1(c1_input))
             
+            
             s1_preds = self.decoder.s1_func(torch.cat([fp_embed, c1_input], dim=1))
             s1_preds += self.decoder.s1_aux_func(fp_embed)
             
             s1_preds = F.softmax(s1_preds, dim=1)
                 
-            s1_scores, s1_cdts = s1_preds.squeeze().topk(beam['s1'])
+            # s1_scores, s1_cdts = s1_preds.squeeze().topk(beam['s1'])
+            s1_scores, s1_cdts = s1_preds.topk(beam['s1'], dim=1)
             for s1_top in range(s1_cdts.size(-1)):
                 s1_pred = s1_cdts[:, s1_top]
                 s1_score = s1_scores[:, s1_top]
@@ -937,22 +842,27 @@ class ReactionConditionPredictor(nn.Module):
                 
                 s2_preds = F.softmax(s2_preds, dim=1)
                 
-                s2_scores, s2_cdts = s2_preds.squeeze().topk(
-                    beam['s2'])
+                # s2_scores, s2_cdts = s2_preds.squeeze().topk(
+                #     beam['s2'])
+                s2_scores, s2_cdts = s2_preds.topk(
+                    beam['s2'], dim=1)
                 for s2_top in range(s2_cdts.size(-1)):
                     s2_pred = s2_cdts[:, s2_top]
                     s2_score = s2_scores[:, s2_top]
                     s2_input = self.decoder.get_one_hot_input(
                         s2_pred, self.condition2label['solvent2'])
 
+                   
                     s2_input = F.relu(self.decoder.embed_s2(s2_input))
                     r1_preds = self.decoder.r1_func(torch.cat([fp_embed, c1_input, s1_input, s2_input], dim=1))
                     r1_preds += self.decoder.r1_aux_func(fp_embed)
                     
                     r1_preds = F.softmax(r1_preds, dim=1)
                 
-                    r1_scores, r1_cdts = r1_preds.squeeze().topk(
-                        beam['r1'])
+                    # r1_scores, r1_cdts = r1_preds.squeeze().topk(
+                    #     beam['r1'])
+                    r1_scores, r1_cdts = r1_preds.topk(
+                        beam['r1'],dim=1)
                     for r1_top in range(r1_cdts.size(-1)):
                         
                         r1_pred = r1_cdts[:, r1_top]
@@ -960,13 +870,16 @@ class ReactionConditionPredictor(nn.Module):
                         r1_input = self.decoder.get_one_hot_input(
                             r1_pred, self.condition2label['reagent1'])
 
+                        
                         r1_input = F.relu(self.decoder.embed_r1(r1_input))
                         r2_preds = self.decoder.r2_func(torch.cat([fp_embed, c1_input, s1_input, s2_input, r1_input], dim=1))
                         r2_preds += self.decoder.r2_aux_func(fp_embed)
                         r2_preds = F.softmax(r2_preds, dim=1)
                         
-                        r2_scores, r2_cdts = r2_preds.squeeze().topk(
-                            beam['r2'])
+                        # r2_scores, r2_cdts = r2_preds.squeeze().topk(
+                        #     beam['r2'])
+                        r2_scores, r2_cdts = r2_preds.topk(
+                            beam['r2'],dim=1)
                         for r2_top in range(r2_cdts.size(-1)):
                             
                             r2_pred = r2_cdts[:, r2_top]
@@ -978,7 +891,7 @@ class ReactionConditionPredictor(nn.Module):
                             one_batch_preds.append(one_pred)
                             one_batch_scores.append(one_score)
 
-        one_batch_preds = torch.stack(one_batch_preds, dim=0) 
+        one_batch_preds = torch.stack(one_batch_preds, dim=0)  
         one_batch_scores = torch.stack(one_batch_scores, dim=0) 
         
         sorted_one_batch_preds = []
@@ -986,13 +899,13 @@ class ReactionConditionPredictor(nn.Module):
         batch_size = g_out.size(0) 
 
         for n in range(batch_size):
-            sorted_indices = one_batch_scores[:, n].argsort(descending=True) 
-            sorted_one_batch_preds.append(one_batch_preds[sorted_indices, n, :])  
+            sorted_indices = one_batch_scores[:, n].argsort(descending=True)  
+            sorted_one_batch_preds.append(one_batch_preds[sorted_indices, n, :]) 
             sorted_one_batch_scores.append(one_batch_scores[sorted_indices, n]) 
 
         sorted_one_batch_preds = torch.cat(
                 [x.unsqueeze(0) for x in sorted_one_batch_preds], dim=0)
         sorted_one_batch_scores = torch.cat(
                 [x.unsqueeze(0) for x in sorted_one_batch_scores], dim=0)
-        
+
         return sorted_one_batch_preds, sorted_one_batch_scores
