@@ -130,7 +130,7 @@ data/
 The trained TRACE checkpoint can be downloaded from Google Drive:
 
 ```text
-https://drive.google.com/file/d/1tY1mI7-djV6yO0u3Ax6hjmxKm47hSguU/view?usp=drive_link
+https://drive.google.com/file/d/1dBoE8KrsEqiNJ7n_N2bJ-OXeUyKiwTLR/view?usp=drive_link
 ```
 
 The downloaded archive directly contains the `checkpoint/` directory. After downloading, please extract it to the project root directory:
